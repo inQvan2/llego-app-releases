@@ -153,14 +153,43 @@ def kind_of(tags):
     return None, None
 
 
+def name_of(tags):
+    return (tags.get("name:es") or tags.get("name") or "").strip()
+
+
+def read_relations(pbf):
+    """Places drawn as several outlines, such as a building with a courtyard."""
+    found, member_of = {}, collections.defaultdict(list)
+    for o in osmium.FileProcessor(pbf, osmium.osm.RELATION):
+        tags = {t.k: t.v for t in o.tags}
+        value, label = kind_of(tags)
+        if tags.get("type") == "multipolygon" and label and name_of(tags):
+            found[o.id] = (name_of(tags), value, label, tags)
+            for m in o.members:
+                if m.type == "w" and m.role != "inner":
+                    member_of[m.ref].append(o.id)
+    points = collections.defaultdict(list)
+    ways = osmium.filter.IdFilter(member_of).enable_for(osmium.osm.WAY)
+    for o in osmium.FileProcessor(pbf, osmium.osm.NODE | osmium.osm.WAY).with_locations().with_filter(
+            osmium.filter.EntityFilter(osmium.osm.WAY)).with_filter(ways):
+        for relation in member_of[o.id]:
+            points[relation] += [(n.lat, n.lon) for n in o.nodes if n.location.valid()]
+    return [(*found[r], middle(p)) for r, p in points.items() if p]
+
+
+def middle(points):
+    lats, lons = zip(*points)
+    return (min(lats) + max(lats)) / 2, (min(lons) + max(lons)) / 2
+
+
 def read(pbf):
     """Named places and streets of the extract."""
-    places, streets = [], []
+    places, streets = read_relations(pbf), []
     for o in osmium.FileProcessor(pbf).with_locations().with_filter(osmium.filter.EmptyTagFilter()):
         if o.is_relation():
             continue
         tags = {t.k: t.v for t in o.tags}
-        name = (tags.get("name:es") or tags.get("name") or "").strip()
+        name = name_of(tags)
         if o.is_way():
             nodes = [(n.ref, (n.lat, n.lon)) for n in o.nodes if n.location.valid()]
             if not nodes:
@@ -168,8 +197,7 @@ def read(pbf):
             if name and tags.get("highway") and tags["highway"] not in NOT_STREETS:
                 streets.append((name, tags, nodes))
                 continue
-            lats, lons = [p[0] for _, p in nodes], [p[1] for _, p in nodes]
-            at = (min(lats) + max(lats)) / 2, (min(lons) + max(lons)) / 2
+            at = middle([p for _, p in nodes])
         else:
             at = o.lat, o.lon
         value, label = kind_of(tags)
@@ -275,7 +303,7 @@ def build(pbf, out, date=""):
             db.executemany("INSERT INTO corners VALUES (?, ?, round(?, 6), round(?, 6))",
                            [(a, b, lat, lon), (b, a, lat, lon)])
 
-    db.executescript("CREATE INDEX corners_a ON corners(a, b); CREATE INDEX corners_at ON corners(lat, lon);")
+    db.executescript("CREATE INDEX places_kind ON places(kind); CREATE INDEX corners_a ON corners(a, b); CREATE INDEX corners_at ON corners(lat, lon);")
     db.executemany("INSERT INTO meta VALUES (?, ?)",
                    [("format", str(FORMAT)), ("osmDate", date), ("attribution", ATTRIBUTION)])
     db.execute("INSERT INTO names(names) VALUES ('optimize')")
@@ -296,8 +324,10 @@ def corner(db, a, b):
 def missing(db):
     """What riders will surely search and is not there: empty when the index can be published."""
     out = []
+    # The ice cream park of 23 y L, not the bus stop beside it.
     if not db.execute("SELECT 1 FROM names JOIN places ON places.id = ref WHERE names MATCH 'coppelia'"
-                      " AND names.kind = 'place' AND lat BETWEEN 23.0 AND 23.2 AND lon BETWEEN -82.5 AND -82.2").fetchone():
+                      " AND names.kind = 'place' AND places.kind != 'Parada de guagua'"
+                      " AND lat BETWEEN 23.137 AND 23.142 AND lon BETWEEN -82.387 AND -82.381").fetchone():
         out.append("Coppelia")
     l, m = corner(db, "23", "L"), corner(db, "23", "M")
     if not l:

@@ -24,6 +24,7 @@ WAYS = [
     ([9, 3, 4, 10], {"highway": "residential", "name": "Calle M"}),
     ([11, 12], {"highway": "primary", "name": "Avenida Salvador Allende (Carlos III)", "bridge": "yes"}),
     ([21, 22], {"highway": "residential", "name": "Calle 23"}),
+    ([7, 8, 10], {}),  # the outline of a park, with its name in the relation
 ]
 PLACES = [
     ((23.0 + 10 * M, -82.0), {"amenity": "ice_cream", "name": "Coppelia"}),
@@ -46,6 +47,8 @@ def osm():
             for i, ((a, o), t) in enumerate(PLACES, 100)]
     out += [f'<way id="{i}" version="1">{"".join(f"<nd ref=\"{n}\"/>" for n in nodes)}{tags(t)}</way>'
             for i, (nodes, t) in enumerate(WAYS, 1)]
+    out.append('<relation id="1" version="1"><member type="way" ref="7" role="outer"/>'
+               f'{tags({"type": "multipolygon", "leisure": "park", "name": "Parque Central"})}</relation>')
     return "".join(out) + "</osm>"
 
 
@@ -91,9 +94,10 @@ class BuildSearch(unittest.TestCase):
                          {("street", self.street("Avenida Salvador Allende (Carlos III)", "Vedado"))})
         self.assertEqual(len(find("guaimaro")), 1)
 
-    def test_a_place_drawn_twice_is_one_and_a_nameless_pharmacy_counts(self):
+    def test_places_drawn_as_points_relations_or_twice(self):
         self.assertEqual(self.rows("SELECT name, kind, area FROM places WHERE area = 'Vedado' ORDER BY name"),
-                         [("Coppelia", "Heladería", "Vedado"), ("Farmacia", "Farmacia", "Vedado")])
+                         [("Coppelia", "Heladería", "Vedado"), ("Farmacia", "Farmacia", "Vedado"),
+                          ("Parque Central", "Parque", "Vedado")])
 
     def test_what_is_missing_stops_the_publication(self):
         self.assertIn("Coppelia", build_search.missing(self.db))  # this one is not in Havana
