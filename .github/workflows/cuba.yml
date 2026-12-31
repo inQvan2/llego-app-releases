@@ -1,6 +1,7 @@
 # Builds the Cuba offline data from ONE Geofabrik extract and publishes it as a release:
 #   cuba.pmtiles          the map (OpenMapTiles schema, z0-14) plus a road_signs layer, with Planetiler and tile-join
 #   cuba-valhalla.tar.gz  the routing data (Valhalla tiles, gzip), with the official valhalla-scripted image
+#   cuba-search.sqlite.gz the search index: places, streets and corners (search/build_search.py)
 # Then it rewrites cuba.json, which the app reads to know what to download. A part that is not rebuilt keeps pointing
 # to its file in an earlier release (same tag and sha256), so no app downloads it again.
 name: Build Cuba data
@@ -9,10 +10,10 @@ on:
   workflow_dispatch:
     inputs:
       parts:
-        description: What to build (the other part keeps its earlier release)
+        description: What to build (the other parts keep their earlier release; both = map and routing)
         type: choice
-        options: [both, routing, map]
-        default: both
+        options: [all, both, routing, map, search]
+        default: all
       args:
         description: Extra Planetiler arguments, e.g. --exclude-layers=housenumber
         default: ''
@@ -44,13 +45,13 @@ jobs:
           ls -l data/sources/cuba.osm.pbf
 
       - uses: actions/setup-java@v4
-        if: inputs.parts != 'routing'
+        if: contains(fromJSON('["all", "both", "map"]'), inputs.parts)
         with:
           distribution: temurin
           java-version: '21'
 
       - name: Build cuba.pmtiles
-        if: inputs.parts != 'routing'
+        if: contains(fromJSON('["all", "both", "map"]'), inputs.parts)
         env:
           ARGS: ${{ inputs.args }}
           TIPPECANOE: '2.79.0'
@@ -75,7 +76,7 @@ jobs:
           test "$signs" -gt 0
 
       - name: Build cuba-valhalla.tar.gz
-        if: inputs.parts != 'map'
+        if: contains(fromJSON('["all", "both", "routing"]'), inputs.parts)
         run: |
           mkdir -p valhalla
           cp data/sources/cuba.osm.pbf valhalla/cuba-latest.osm.pbf
@@ -88,6 +89,18 @@ jobs:
           # -n leaves the name and date out of the gzip header, so the same tiles give the same file.
           gzip -n -c valhalla/valhalla_tiles.tar > out/cuba-valhalla.tar.gz
           ls -l out/cuba-valhalla.tar.gz
+
+      - name: Build cuba-search.sqlite.gz
+        if: contains(fromJSON('["all", "search"]'), inputs.parts)
+        run: |
+          python3 -m venv build/venv
+          build/venv/bin/pip install -q osmium==4.4.0
+          (cd search && ../build/venv/bin/python -m unittest)
+          # It fails when Coppelia, 23 y L, 23 e/ L y M or Carlos III y Belascoaín are missing.
+          build/venv/bin/python search/build_search.py data/sources/cuba.osm.pbf build/cuba-search.sqlite "$OSM_DATE"
+          stat -c %s build/cuba-search.sqlite > search-unpacked-size
+          gzip -n -9 -c build/cuba-search.sqlite > out/cuba-search.sqlite.gz
+          ls -l build/cuba-search.sqlite out/cuba-search.sqlite.gz
 
       - name: Sizes and checksums
         run: |
@@ -103,9 +116,11 @@ jobs:
           tag="cuba-$(date -u +%Y-%m-%d)"
           echo "TAG=$tag" >> "$GITHUB_ENV"
           case "$PARTS" in
+            all) what="el mapa vectorial (esquema OpenMapTiles, zoom 0-14, Planetiler, con señales de tráfico), los datos de rutas (teselas de Valhalla) y el índice del buscador (lugares, calles y esquinas)" ;;
             both) what="el mapa vectorial (esquema OpenMapTiles, zoom 0-14, Planetiler, con señales de tráfico) y los datos de rutas (teselas de Valhalla)" ;;
             map) what="solo el mapa vectorial (esquema OpenMapTiles, zoom 0-14, Planetiler, con señales de tráfico); las rutas siguen en su release anterior" ;;
             routing) what="solo los datos de rutas (teselas de Valhalla); el mapa sigue en su release anterior" ;;
+            search) what="solo el índice del buscador (lugares, calles y esquinas); el mapa y las rutas siguen en su release anterior" ;;
           esac
           gh release create "$tag" out/* --repo "$GITHUB_REPOSITORY" \
             --title "Cuba sin conexión $(date -u +%Y-%m-%d)" \
@@ -135,6 +150,14 @@ jobs:
                   "unpackedSize": int(pathlib.Path("valhalla-unpacked-size").read_text()),
                   "sha256": sums["cuba-valhalla.tar.gz"], "osmDate": date,
                   "engine": "valhalla", "formatVersion": 1,
+              }
+          if (out / "cuba-search.sqlite.gz").exists():
+              new["search"] = {
+                  "tag": tag, "url": f"{base}/cuba-search.sqlite.gz",
+                  "size": (out / "cuba-search.sqlite.gz").stat().st_size,
+                  "unpackedSize": int(pathlib.Path("search-unpacked-size").read_text()),
+                  "sha256": sums["cuba-search.sqlite.gz"], "osmDate": date,
+                  "formatVersion": 1,
               }
           pathlib.Path("cuba.json").write_text(json.dumps(new, indent=1) + "\n")
           PY
